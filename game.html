@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Star Catcher — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b1026; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 177.78vh); height: min(100vh, 56.25vw); display: block; background: #0b1026; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540"></canvas>
+<script>
+"use strict";
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = 960, H = 540;
+const FLOOR = H - 70;
+const params = new URLSearchParams(location.search);
+const DEMO = params.get('demo') === '1';
+
+const ghost = { x: W / 2, y: FLOOR, w: 84, h: 76, speed: 680 };
+let stars = [];
+let score = 0, lives = 3, over = false, elapsed = 0, spawnT = 0;
+let keys = {};
+
+function starSpeed() { return Math.min(260, 130 + score * 0.7); }
+function spawnGap() { return Math.max(0.75, 0.95 - score * 0.002); }
+
+let lastX = W / 2;
+function spawnStar() {
+  // Stars fall in drifting streams (usually near the last star) so the ghost
+  // can track them; sometimes a star lands far away and must be sacrificed.
+  let x;
+  if (Math.random() < 0.15) {
+    x = 30 + Math.random() * (W - 60);
+  } else {
+    x = lastX + (Math.random() - 0.5) * 500;
+    x = Math.max(30, Math.min(W - 30, x));
+  }
+  lastX = x;
+  stars.push({
+    x: x,
+    y: -24,
+    r: 16 + Math.random() * 8,
+    vy: starSpeed() * (0.85 + Math.random() * 0.3),
+    rot: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 1.2
+  });
+}
+
+function drawGhost(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  // body: rounded top, wavy bottom
+  ctx.beginPath();
+  ctx.moveTo(-34, 30);
+  ctx.lineTo(-34, -8);
+  ctx.arc(0, -8, 34, Math.PI, 0);
+  ctx.lineTo(34, 30);
+  for (let i = 0; i < 4; i++) {
+    const cx = 34 - (i + 0.5) * 17;
+    ctx.quadraticCurveTo(cx - 4, 40, cx - 8.5, 30);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#f4f6ff';
+  ctx.fill();
+  ctx.strokeStyle = '#c9d2ff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // eyes
+  ctx.fillStyle = '#191419';
+  ctx.beginPath(); ctx.ellipse(-13, -12, 6, 9, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(13, -12, 6, 9, 0, 0, Math.PI * 2); ctx.fill();
+  // blush
+  ctx.fillStyle = 'rgba(255,150,180,0.7)';
+  ctx.beginPath(); ctx.ellipse(-22, 2, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(22, 2, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+  // smile
+  ctx.strokeStyle = '#191419';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(0, -2, 9, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  ctx.restore();
+}
+
+function drawStar(s) {
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  ctx.rotate(s.rot);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? s.r : s.r * 0.45;
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const px = Math.cos(a) * r, py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#ffd94d';
+  ctx.fill();
+  ctx.strokeStyle = '#f5a623';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b1026');
+  g.addColorStop(1, '#1d2b53');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (let i = 0; i < 60; i++) {
+    const sx = (i * 137) % W, sy = (i * 89) % 300;
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+  ctx.fillStyle = '#2a1e3f';
+  ctx.fillRect(0, FLOOR + 40, W, H - FLOOR - 40);
+  ctx.fillStyle = '#3a2d5c';
+  ctx.fillRect(0, FLOOR + 40, W, 4);
+}
+
+function drawHud() {
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 30px "DejaVu Sans", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SCORE ' + score, 24, 44);
+  ctx.textAlign = 'right';
+  let hearts = '';
+  for (let i = 0; i < 3; i++) hearts += i < lives ? '♥' : '♡';
+  ctx.fillStyle = '#ff6b9d';
+  ctx.fillText(hearts, W - 24, 44);
+  if (DEMO) {
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = 'bold 16px "DejaVu Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('AUTO-PLAY DEMO', 24, H - 18);
+  }
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(11,16,38,0.72)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 64px "DejaVu Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 30);
+  ctx.font = 'bold 34px "DejaVu Sans", sans-serif';
+  ctx.fillText('Final score: ' + score, W / 2, H / 2 + 30);
+  ctx.font = '28px "DejaVu Sans", sans-serif';
+  ctx.fillStyle = '#ffd94d';
+  ctx.fillText('Press SPACE to play again', W / 2, H / 2 + 86);
+}
+
+function reset() {
+  stars = [];
+  score = 0;
+  lives = 3;
+  over = false;
+  elapsed = 0;
+  spawnT = 0;
+  ghost.x = W / 2;
+}
+
+function update(dt) {
+  elapsed += dt;
+  spawnT += dt;
+  if (spawnT >= spawnGap()) { spawnT = 0; spawnStar(); }
+  // move ghost: keyboard, or demo autopilot toward the star that lands first
+  let dir = 0;
+  if (keys['ArrowLeft'] || keys['a'] || keys['A']) dir -= 1;
+  if (keys['ArrowRight'] || keys['d'] || keys['D']) dir += 1;
+  if (DEMO && stars.length) {
+    // Steer to the earliest-landing star the ghost can still reach in time;
+    // if none is reachable, drift toward the nearest star to be in position.
+    let best = null, bestT = Infinity;
+    for (const s of stars) {
+      const t = (FLOOR - s.y) / s.vy;
+      const travel = Math.abs(s.x - ghost.x) / ghost.speed;
+      if (travel <= t && t < bestT) { bestT = t; best = s; }
+    }
+    if (!best) {
+      best = stars[0];
+      for (const s of stars) {
+        if (Math.abs(s.x - ghost.x) < Math.abs(best.x - ghost.x)) best = s;
+      }
+    }
+    const dx = best.x - ghost.x;
+    if (Math.abs(dx) > 6) dir = dx > 0 ? 1 : -1;
+  }
+  ghost.x = Math.max(42, Math.min(W - 42, ghost.x + dir * ghost.speed * dt));
+  for (let i = stars.length - 1; i >= 0; i--) {
+    const s = stars[i];
+    s.y += s.vy * dt;
+    s.rot += s.vr * dt;
+    const caught = s.y + s.r >= ghost.y - 20 && s.y - s.r <= ghost.y + 30 &&
+      Math.abs(s.x - ghost.x) < ghost.w / 2 + s.r;
+    if (caught) {
+      score += 10;
+      stars.splice(i, 1);
+    } else if (s.y - s.r > H) {
+      stars.splice(i, 1);
+      lives -= 1;
+      if (lives <= 0) { lives = 0; over = true; }
+    }
+  }
+}
+
+function frame(t) {
+  const dt = Math.min(0.05, (t - (frame.last || t)) / 1000);
+  frame.last = t;
+  drawBackground();
+  if (!over) update(dt);
+  for (const s of stars) drawStar(s);
+  drawGhost(ghost.x, ghost.y);
+  drawHud();
+  if (over) drawGameOver();
+  window.__game = { score: score, lives: lives, over: over, stars: stars.length, elapsed: elapsed, gx: ghost.x };
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('keydown', (e) => {
+  keys[e.key] = true;
+  if (e.key === ' ' || e.key === 'Spacebar') {
+    if (over) reset();
+    e.preventDefault();
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.preventDefault();
+});
+window.addEventListener('keyup', (e) => { keys[e.key] = false; });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
